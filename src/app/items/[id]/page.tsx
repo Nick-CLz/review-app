@@ -35,6 +35,7 @@ export default function ItemPage() {
   const itemPrices = db.prices.filter((p) => p.itemId === item.id);
   const history = [...itemPrices].sort((a, b) => b.date.localeCompare(a.date));
   const reviews = db.reviews.filter((r) => r.itemId === item.id);
+  const myReview = viewer.userId ? reviews.find((r) => r.mine) : undefined;
   const rating = ratingStats(db, item.id);
   const save = savings(db, item.id);
   const dist = [5, 4, 3, 2, 1].map((n) => ({ n, c: reviews.filter((r) => r.rating === n).length }));
@@ -162,9 +163,9 @@ export default function ItemPage() {
             )}
             <SignInGate action="action.review">
               <ReviewForm
-                key={reviews.find((r) => viewer.userId && r.userId === viewer.userId)?.id ?? "new"}
+                key={myReview?.id ?? "new"}
                 itemId={item.id}
-                mine={reviews.find((r) => viewer.userId && r.userId === viewer.userId)}
+                mine={myReview}
                 authorName={viewer.name}
               />
             </SignInGate>
@@ -174,9 +175,9 @@ export default function ItemPage() {
               <div className="flex items-center gap-2">
                 <Stars value={r.rating} />
                 <b className="text-sm">{r.title}</b>
-                {viewer.userId && r.userId === viewer.userId && <span className="ml-auto rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">{t("item.yourReview")}</span>}
+                {r === myReview && <span className="ml-auto rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">{t("item.yourReview")}</span>}
                 {viewer.canDelete(r) && (
-                  <button className={`${viewer.userId && r.userId === viewer.userId ? "" : "ml-auto "}text-xs text-zinc-400 hover:text-red-600`} onClick={() => confirm(t("item.deleteReviewConfirm")) && actions.deleteReview(r.id)} aria-label={t("item.deleteReview")}>✕</button>
+                  <button className={`${r === myReview ? "" : "ml-auto "}text-xs text-zinc-400 hover:text-red-600`} onClick={() => confirm(t("item.deleteReviewConfirm")) && actions.deleteReview(r.id)} aria-label={t("item.deleteReview")}>✕</button>
                 )}
               </div>
               {r.body && <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">{r.body}</p>}
@@ -232,7 +233,7 @@ function AddPrice({ itemId }: { itemId: string }) {
         <select className="input" value={storeId} onChange={(e) => setStoreId(e.target.value)} aria-label={t("price.store")}>
           {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <input className="input" type="number" step="0.25" min="0" placeholder={t("price.ph")} value={price} onChange={(e) => setPrice(e.target.value)} aria-label={t("item.price")} required />
+        <input className="input" type="number" step="0.01" min="0" placeholder={t("price.ph")} value={price} onChange={(e) => setPrice(e.target.value)} aria-label={t("item.price")} required />
         <input className="input" placeholder={t("price.promo")} value={promo} onChange={(e) => setPromo(e.target.value)} aria-label={t("price.promo")} />
         <input className="input" type="date" max={today()} value={date} onChange={(e) => setDate(e.target.value)} aria-label={t("price.date")} />
       </div>
