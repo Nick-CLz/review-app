@@ -96,3 +96,60 @@ export function basketPlan(db: DB, list: ListEntry[]) {
     splitSaving: bestSingle ? bestSingle.total - splitTotal : 0,
   };
 }
+
+/** Reviews an item is assumed to start with, at the site-wide average, so 5.0 from one review doesn't beat 4.6 from forty. */
+const PRIOR_REVIEWS = 3;
+
+export interface Candidate {
+  item: Item;
+  best?: Price;
+  /** Unit price at the item's cheapest store */
+  unit?: number;
+  rating: { avg: number; count: number };
+  /** Rating pulled towards the site-wide average when there are few reviews */
+  adjusted: number;
+  score: number;
+}
+
+/**
+ * Which of the compared items to buy. Half the score is value (unit price against the cheapest),
+ * half is the adjusted rating. If unit prices can't be compared (different units, or fewer than two
+ * priced items) it falls back to ratings alone, and gives no pick when there is nothing to go on.
+ */
+export function recommend(db: DB, items: Item[]) {
+  const prior = db.reviews.length ? db.reviews.reduce((s, r) => s + r.rating, 0) / db.reviews.length : 3.5;
+  const rows: Candidate[] = items.map((item) => {
+    const best = bestPrice(db, item.id);
+    const rating = ratingStats(db, item.id);
+    return {
+      item,
+      best,
+      unit: best ? unitPrice(item, best.price) : undefined,
+      rating,
+      adjusted: (rating.avg * rating.count + prior * PRIOR_REVIEWS) / (rating.count + PRIOR_REVIEWS),
+      score: 0,
+    };
+  });
+  const priced = rows.filter((r) => r.unit != null).sort((a, b) => a.unit! - b.unit!);
+  const rated = rows.filter((r) => r.rating.count).sort((a, b) => b.adjusted - a.adjusted || b.rating.count - a.rating.count);
+  const byPrice = new Set(items.map((i) => i.unit)).size === 1 && priced.length > 1;
+  const cheapest = byPrice ? priced[0] : undefined;
+
+  const pool = byPrice ? priced : rated.length > 1 ? rated : [];
+  for (const r of pool) r.score = byPrice ? 0.5 * (cheapest!.unit! / r.unit!) + 0.5 * (r.adjusted / 5) : r.adjusted / 5;
+  const ranked = [...pool].sort((a, b) => b.score - a.score);
+  const [pick, runnerUp] = ranked;
+
+  return {
+    pick,
+    runnerUp,
+    /** Too near to call with confidence */
+    close: !!pick && !!runnerUp && pick.score - runnerUp.score < 0.02,
+    byPrice,
+    cheapest,
+    /** Next cheapest after the cheapest, for "x% less than" */
+    nextCheapest: byPrice ? priced[1] : undefined,
+    bestRated: rated.length > 1 ? rated[0] : undefined,
+    anyRated: rated.length > 0,
+  };
+}
