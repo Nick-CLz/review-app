@@ -15,7 +15,7 @@ import type { DB, Item, ListEntry, Price, Review, Store } from "./types";
 type Shared = Omit<DB, "compare" | "list" | "version">;
 export type SyncStatus = "loading" | "ready" | "saving" | "error";
 
-const CACHE_KEY = "shelfie-cache-v2"; // last server copy, for an instant first paint
+const CACHE_KEY = "shelfie-cache-v3"; // last server copy (and whose it was), for an instant first paint
 const COMPARE_KEY = "shelfie-compare-v1";
 const LIST_KEY = "shelfie-list-v1";
 const POLL_MS = 20_000;
@@ -42,7 +42,9 @@ let compare: string[] = [];
 let list: ListEntry[] = [];
 let status: SyncStatus = "loading";
 let lastError = "";
-let viewerId: string | undefined; // set by <ViewerSync> from the Clerk session
+let viewerId: string | null = null; // set by <ViewerSync> once Clerk knows who is signed in
+let viewerKnown = false;
+let baseViewer: string | null | undefined; // whose `mine` flags `base` carries; undefined = no data yet
 let snapshot: DB = SERVER_SNAPSHOT;
 let started = false;
 const listeners = new Set<() => void>();
@@ -75,11 +77,13 @@ export async function refresh() {
     if (ops.length > 0 || settled !== seen) return;
     // Nothing changed since the last poll: keep the same objects so nothing re-renders.
     if (text === lastPayload && status === "ready") return;
-    const data = JSON.parse(text) as Shared;
+    const data = JSON.parse(text) as Shared & { viewer: string | null };
     base = { stores: data.stores, items: data.items, prices: data.prices, reviews: data.reviews };
+    baseViewer = data.viewer ?? null;
     lastPayload = text;
+    safeSet(CACHE_KEY, JSON.stringify({ ...base, viewer: baseViewer }));
+    matchViewer();
     rebuild();
-    safeSet(CACHE_KEY, JSON.stringify(base));
     status = "ready";
     lastError = "";
   } catch (e) {
@@ -93,8 +97,17 @@ function start() {
   if (started) return;
   started = true;
   try {
+    localStorage.removeItem("shelfie-cache-v2"); // older copies held contributor ids
+  } catch { /* storage blocked */ }
+  try {
     const cached = safeGet(CACHE_KEY);
-    if (cached) base = shared = JSON.parse(cached) as Shared;
+    if (cached) {
+      const { viewer, ...data } = JSON.parse(cached) as Shared & { viewer: string | null };
+      base = shared = data;
+      baseViewer = viewer ?? null;
+      matchViewer();
+      rebuild();
+    }
     compare = JSON.parse(safeGet(COMPARE_KEY) ?? "[]") as string[];
     list = parseList(safeGet(LIST_KEY));
   } catch { /* ignore bad cache */ }
@@ -128,8 +141,32 @@ export function useSyncStatus() {
   return useSyncExternalStore(subscribe, () => status, () => "loading" as SyncStatus);
 }
 export const getLastError = () => lastError;
-export function setViewerId(id: string | undefined) {
+/**
+ * `mine` flags are worked out by the server for one session. If the data on hand was fetched
+ * for a different one (cached copy from another account, or a response that crossed a sign-in
+ * or sign-out), drop the flags rather than show someone else's.
+ */
+function matchViewer() {
+  if (!viewerKnown || baseViewer === undefined || baseViewer === viewerId) return false;
+  const clear = <R extends { mine?: boolean }>(rows: R[]) => rows.map((r) => (r.mine ? { ...r, mine: undefined } : r));
+  base = { stores: clear(base.stores), items: clear(base.items), prices: clear(base.prices), reviews: clear(base.reviews) };
+  baseViewer = viewerId;
+  lastPayload = "";
+  return true;
+}
+
+/** Called when Clerk has loaded and whenever the signed-in user changes. */
+export function setViewer(id: string | null) {
+  const changed = viewerKnown && id !== viewerId;
   viewerId = id;
+  viewerKnown = true;
+  if (!started) return;
+  if (matchViewer()) {
+    rebuild();
+    emit();
+  }
+  // Fetch the flags for the new session (also covers a copy that was stripped above).
+  if (changed || baseViewer !== id || lastPayload === "") void refresh();
 }
 
 export function useNotice() {
@@ -200,10 +237,10 @@ export const uid = (p: string) => `${p}-${Date.now().toString(36)}${Math.random(
 export const today = () => new Date().toLocaleDateString("en-CA"); // local YYYY-MM-DD
 
 export const actions = {
-  addItem(item: Omit<Item, "id" | "createdAt" | "userId">, prices: { storeId: string; price: number }[]) {
+  addItem(item: Omit<Item, "id" | "createdAt" | "mine">, prices: { storeId: string; price: number }[]) {
     const id = uid("item");
-    const full: Item = { ...item, id, createdAt: today(), userId: viewerId };
-    const rows: Price[] = prices.map((p) => ({ id: uid("p"), itemId: id, storeId: p.storeId, price: p.price, date: today(), userId: viewerId }));
+    const full: Item = { ...item, id, createdAt: today(), mine: true };
+    const rows: Price[] = prices.map((p) => ({ id: uid("p"), itemId: id, storeId: p.storeId, price: p.price, date: today(), mine: true }));
     const saved = mutate(
       (s) => ({ ...s, items: [...s.items, full], prices: [...s.prices, ...rows] }),
       () => server.addItemAction({ ...item, id }, rows.map(({ id, storeId, price, date }) => ({ id, storeId, price, date }))),
@@ -223,22 +260,22 @@ export const actions = {
     }
     return ok;
   },
-  addPrice(p: Omit<Price, "id" | "userId">) {
+  addPrice(p: Omit<Price, "id" | "mine">) {
     const row = { ...p, id: uid("p") };
-    return mutate((s) => ({ ...s, prices: [...s.prices, { ...row, userId: viewerId }] }), () => server.addPriceAction(row));
+    return mutate((s) => ({ ...s, prices: [...s.prices, { ...row, mine: true }] }), () => server.addPriceAction(row));
   },
   deletePrice(id: string) {
     return mutate((s) => ({ ...s, prices: s.prices.filter((p) => p.id !== id) }), () => server.deletePriceAction(id));
   },
   /** Posting again on the same item replaces your earlier review. */
-  addReview(r: Omit<Review, "id" | "author" | "userId">, authorName: string) {
-    const mine = (x: Review) => x.itemId === r.itemId && !!viewerId && x.userId === viewerId;
+  addReview(r: Omit<Review, "id" | "author" | "mine">, authorName: string) {
+    const mine = (x: Review) => x.itemId === r.itemId && !!x.mine;
     // The server keeps the id of the review being replaced; do the same so the row (and any
     // UI keyed on it) stays put instead of flipping to a new id and back.
     const fresh = uid("r");
     const row = { ...r, id: shared.reviews.find(mine)?.id ?? fresh };
     return mutate(
-      (s) => ({ ...s, reviews: [{ ...row, author: authorName, userId: viewerId }, ...s.reviews.filter((x) => !mine(x))] }),
+      (s) => ({ ...s, reviews: [{ ...row, author: authorName, mine: true }, ...s.reviews.filter((x) => !mine(x))] }),
       // Always send a new id: on a replace the server ignores it and keeps the existing row's id.
       () => server.addReviewAction({ ...r, id: fresh }),
     );
@@ -248,7 +285,7 @@ export const actions = {
   },
   addStore(name: string, color: string): Store {
     const store = { id: uid("store"), name, color };
-    mutate((s) => ({ ...s, stores: [...s.stores, { ...store, userId: viewerId }] }), () => server.addStoreAction(store));
+    mutate((s) => ({ ...s, stores: [...s.stores, { ...store, mine: true }] }), () => server.addStoreAction(store));
     return store;
   },
   toggleCompare(id: string) {

@@ -156,7 +156,7 @@ export default function AddPage() {
         <div className="grid gap-3 sm:grid-cols-2">
           {db.stores.map((s) => (
             <Field key={s.id} label={s.name}>
-              <input className="input" type="number" step="0.25" min="0" placeholder={t("add.notSold")} value={prices[s.id] ?? ""} onChange={(e) => setPrices({ ...prices, [s.id]: e.target.value })} style={{ borderLeft: `4px solid ${s.color}` }} />
+              <input className="input" type="number" step="0.01" min="0" placeholder={t("add.notSold")} value={prices[s.id] ?? ""} onChange={(e) => setPrices({ ...prices, [s.id]: e.target.value })} style={{ borderLeft: `4px solid ${s.color}` }} />
             </Field>
           ))}
         </div>

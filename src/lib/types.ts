@@ -4,7 +4,7 @@ export interface Store {
   id: string;
   name: string;
   color: string; // hex, used for badges
-  userId?: string; // who added it; undefined = sample data
+  mine?: boolean; // true when the person viewing added it (set per viewer by the server)
 }
 
 export interface Item {
@@ -20,7 +20,7 @@ export interface Item {
   imageUrl?: string;
   attributes: Record<string, string>; // free-form specs so we can review "anything"
   createdAt: string;
-  userId?: string;
+  mine?: boolean;
 }
 
 export interface Price {
@@ -30,7 +30,7 @@ export interface Price {
   price: number; // THB
   promo?: string;
   date: string; // ISO date the price was seen
-  userId?: string;
+  mine?: boolean;
 }
 
 export interface Review {
@@ -42,7 +42,7 @@ export interface Review {
   author: string;
   storeId?: string;
   date: string;
-  userId?: string;
+  mine?: boolean;
 }
 
 export interface DB {

@@ -3,7 +3,7 @@
 import { Show, SignInButton, UserButton, useAuth, useUser } from "@clerk/nextjs";
 import { useEffect, useState } from "react";
 import { getViewer } from "@/app/actions";
-import { setViewerId } from "@/lib/store";
+import { setViewer } from "@/lib/store";
 import { useT, type TKey } from "@/lib/i18n";
 
 // Admin status is decided on the server (ADMIN_USER_IDS); remembered per user for this tab.
@@ -33,14 +33,16 @@ export function useViewer() {
     isAdmin,
     name,
     /** Owner of the row, or an admin. Sample rows (no owner) are admin-only. */
-    canDelete: (row: { userId?: string }) => !!userId && (isAdmin || row.userId === userId),
+    canDelete: (row: { mine?: boolean }) => !!userId && (isAdmin || !!row.mine),
   };
 }
 
-/** Keeps the data store aware of who is signed in (for optimistic updates). */
+/** Tells the data store who is signed in, so it re-fetches the "mine" flags when that changes. */
 export function ViewerSync() {
-  const { userId } = useAuth();
-  useEffect(() => setViewerId(userId ?? undefined), [userId]);
+  const { isLoaded, userId } = useAuth();
+  useEffect(() => {
+    if (isLoaded) setViewer(userId ?? null);
+  }, [isLoaded, userId]);
   return null;
 }
 
