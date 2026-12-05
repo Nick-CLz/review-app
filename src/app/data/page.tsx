@@ -10,7 +10,9 @@ export default function DataPage() {
 
   function exportJSON() {
     const { stores, items, prices, reviews } = db;
-    const shared = { stores, items, prices, reviews };
+    // `mine` only describes the current viewer, so it has no place in a backup
+    const plain = <R extends { mine?: boolean }>(rows: R[]) => rows.map((row) => ({ ...row, mine: undefined }));
+    const shared = { stores: plain(stores), items: plain(items), prices: plain(prices), reviews: plain(reviews) };
     const blob = new Blob([JSON.stringify(shared, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);

@@ -149,7 +149,7 @@ function attrs(v: unknown) {
   return out;
 }
 
-export async function addItemAction(item: Omit<Item, "createdAt" | "userId">, prices: Pick<Price, "id" | "storeId" | "price" | "date">[]): Promise<ActionResult> {
+export async function addItemAction(item: Omit<Item, "createdAt" | "mine">, prices: Pick<Price, "id" | "storeId" | "price" | "date">[]): Promise<ActionResult> {
   return run(async () => {
     const userId = await requireUser();
     const sql = getSql();
@@ -173,7 +173,7 @@ export async function deleteItemAction(itemId: string): Promise<ActionResult> {
   });
 }
 
-export async function addPriceAction(p: Omit<Price, "userId">): Promise<ActionResult> {
+export async function addPriceAction(p: Omit<Price, "mine">): Promise<ActionResult> {
   return run(async () => {
     const userId = await requireUser();
     await getSql()`INSERT INTO prices (id, user_id, item_id, store_id, price, promo, date)
@@ -188,7 +188,7 @@ export async function deletePriceAction(priceId: string): Promise<ActionResult> 
 }
 
 /** One review per person per item: posting again replaces your earlier review. */
-export async function addReviewAction(r: Omit<Review, "author" | "userId">): Promise<ActionResult> {
+export async function addReviewAction(r: Omit<Review, "author" | "mine">): Promise<ActionResult> {
   return run(async () => {
     const userId = await requireUser();
     const author = await displayName();
@@ -207,7 +207,7 @@ export async function deleteReviewAction(reviewId: string): Promise<ActionResult
   });
 }
 
-export async function addStoreAction(s: Omit<Store, "userId">): Promise<ActionResult> {
+export async function addStoreAction(s: Omit<Store, "mine">): Promise<ActionResult> {
   return run(async () => {
     const userId = await requireUser();
     if (!/^#[0-9a-f]{6}$/i.test(s.color)) throw new UserError("Invalid color");
