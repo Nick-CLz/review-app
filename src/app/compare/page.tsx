@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { actions, useDB } from "@/lib/store";
-import { baht, bestPrice, latestPrices, ratingStats, UNIT_BASE, unitPrice } from "@/lib/stats";
+import { baht, bestPrice, latestPrices, ratingStats, recommend, UNIT_BASE, unitPrice } from "@/lib/stats";
 import { ItemImage, Stars, StoreBadge } from "@/components/ui";
 import type { Item } from "@/lib/types";
 import { useT, type T } from "@/lib/i18n";
@@ -70,7 +70,7 @@ export default function ComparePage() {
     for (const k of attrKeys) rows.push({ label: k, cells: items.map((i) => ({ node: i.attributes[k] ?? <span className="text-zinc-400">—</span> })) });
   }
 
-  const verdict = buildVerdict(db, items, sameUnit, t);
+  const verdict = buildVerdict(db, items, t);
 
   return (
     <div className="space-y-6">
@@ -91,10 +91,26 @@ export default function ComparePage() {
         </div>
       ) : (
         <>
-          {verdict.length > 0 && (
-            <div className="card space-y-1 border-indigo-200 bg-indigo-50 p-4 text-sm dark:border-indigo-900 dark:bg-indigo-950">
-              <div className="font-semibold text-indigo-900 dark:text-indigo-200">{t("compare.verdict")}</div>
-              {verdict.map((v, i) => <div key={i}>{v}</div>)}
+          {(verdict.pick || verdict.notes.length > 0) && (
+            <div className="card space-y-3 border-indigo-200 bg-indigo-50 p-4 text-sm dark:border-indigo-900 dark:bg-indigo-950">
+              {verdict.pick && (
+                <div className="flex items-start gap-3">
+                  <ItemImage item={verdict.pick} className="h-14 w-14 text-3xl" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">🏆 {t("verdict.pick")}</div>
+                    <Link href={`/items/${verdict.pick.id}`} className="text-base font-bold hover:text-indigo-600">{verdict.pick.name}</Link>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-zinc-700 dark:text-zinc-300">
+                      {verdict.reasons.map((r, i) => <li key={i}>{r}</li>)}
+                    </ul>
+                  </div>
+                </div>
+              )}
+              {verdict.notes.length > 0 && (
+                <div className={`space-y-1 ${verdict.pick ? "border-t border-indigo-200 pt-3 dark:border-indigo-900" : ""}`}>
+                  {!verdict.pick && <div className="font-semibold text-indigo-900 dark:text-indigo-200">{t("compare.verdict")}</div>}
+                  {verdict.notes.map((v, i) => <div key={i}>{v}</div>)}
+                </div>
+              )}
             </div>
           )}
           {!sameUnit && items.length > 1 && (
@@ -144,28 +160,55 @@ export default function ComparePage() {
   );
 }
 
-function buildVerdict(db: ReturnType<typeof useDB>, items: Item[], sameUnit: boolean, t: T): string[] {
-  if (items.length < 2) return [];
-  const out: string[] = [];
-  const withBest = items.map((i) => ({ i, b: bestPrice(db, i.id), r: ratingStats(db, i.id) })).filter((x) => x.b);
-  if (sameUnit && withBest.length > 1) {
-    const v = [...withBest].sort((a, b) => unitPrice(a.i, a.b!.price) - unitPrice(b.i, b.b!.price))[0];
-    out.push(t("verdict.value", { name: v.i.name, price: baht(unitPrice(v.i, v.b!.price)), unit: UNIT_BASE[v.i.unit].label, store: db.stores.find((s) => s.id === v.b!.storeId)?.name ?? "" }));
+function buildVerdict(db: ReturnType<typeof useDB>, items: Item[], t: T): { pick?: Item; reasons: string[]; notes: string[] } {
+  if (items.length < 2) return { reasons: [], notes: [] };
+  const rec = recommend(db, items);
+  const { pick, cheapest, nextCheapest, bestRated } = rec;
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  const storeName = (id?: string) => db.stores.find((s) => s.id === id)?.name ?? "";
+  const pctOver = (a: number, b: number) => Math.round(((a - b) / b) * 100);
+
+  if (pick) {
+    const unit = UNIT_BASE[pick.item.unit].label;
+    if (rec.byPrice && cheapest && nextCheapest) {
+      if (pick === cheapest) {
+        const pct = Math.round((1 - cheapest.unit! / nextCheapest.unit!) * 100);
+        reasons.push(t(pct >= 1 ? "verdict.whyCheapest" : "verdict.whySamePrice", { unit, price: baht(pick.unit!), store: storeName(pick.best?.storeId), pct, other: nextCheapest.item.name }));
+      } else {
+        reasons.push(t("verdict.whyPricier", { pct: pctOver(pick.unit!, cheapest.unit!), unit, other: cheapest.item.name }));
+      }
+    } else {
+      reasons.push(t("verdict.ratingOnly"));
+    }
+    if (pick.rating.count) {
+      reasons.push(t(pick === bestRated ? "verdict.whyTopRated" : "verdict.whyRating", { avg: pick.rating.avg.toFixed(1), n: pick.rating.count }));
+      if (pick.rating.count < 3) reasons.push(t("verdict.fewReviews"));
+    } else {
+      reasons.push(t(rec.anyRated ? "verdict.whyUnrated" : "verdict.priceOnly"));
+    }
+    if (rec.close && rec.runnerUp) reasons.push(t("verdict.close", { other: rec.runnerUp.item.name }));
   }
-  const rated = items.map((i) => ({ i, r: ratingStats(db, i.id) })).filter((x) => x.r.count);
-  if (rated.length > 1) {
-    const top = [...rated].sort((a, b) => b.r.avg - a.r.avg)[0];
-    out.push(t("verdict.rated", { name: top.i.name, avg: top.r.avg.toFixed(1), n: top.r.count }));
+
+  // Runners-up worth knowing about when they aren't the pick
+  if (cheapest && cheapest !== pick) {
+    notes.push(t("verdict.value", { name: cheapest.item.name, price: baht(cheapest.unit!), unit: UNIT_BASE[cheapest.item.unit].label, store: storeName(cheapest.best?.storeId) }));
   }
-  // Which store wins most head-to-heads across the compared items
+  if (bestRated && bestRated !== pick) {
+    notes.push(t("verdict.rated", { name: bestRated.item.name, avg: bestRated.rating.avg.toFixed(1), n: bestRated.rating.count }));
+  }
+  // Which store wins most head-to-heads, among the items sold at more than one store
   const wins = new Map<string, number>();
+  let contested = 0;
   for (const i of items) {
     const ps = latestPrices(db, i.id);
-    if (ps.length > 1 && ps[0].price < ps[1].price) wins.set(ps[0].storeId, (wins.get(ps[0].storeId) ?? 0) + 1);
+    if (ps.length < 2) continue;
+    contested++;
+    if (ps[0].price < ps[1].price) wins.set(ps[0].storeId, (wins.get(ps[0].storeId) ?? 0) + 1);
   }
   if (wins.size) {
     const [sid, n] = [...wins.entries()].sort((a, b) => b[1] - a[1])[0];
-    out.push(t("verdict.store", { store: db.stores.find((s) => s.id === sid)?.name ?? "", n, total: items.length }));
+    notes.push(t("verdict.store", { store: storeName(sid), n, total: contested }));
   }
-  return out;
+  return { pick: pick?.item, reasons, notes };
 }
